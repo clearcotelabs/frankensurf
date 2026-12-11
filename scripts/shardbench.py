@@ -12,6 +12,10 @@ own challenge check and parser, so its pages are judged exactly as a FrankenSurf
 
   PYTHONPATH=.:src python scripts/shardbench.py --out rows.jsonl [--sample 20]
   PYTHONPATH=.:src python scripts/shardbench.py --out rows.jsonl --set akamai --frankensurf
+  PYTHONPATH=.:src python scripts/shardbench.py --out rows.jsonl --clearcote
+
+--clearcote adds Clearcote (Clearcote Labs' open-source anti-fingerprint Chromium) as one more arm,
+loaded and judged the same way as the shardx arm.
 
 --set akamai reads shardbench-akamai-candidates.json, written before any tool read those pages.
 Each URL first gets one plain request; only those where FrankenSurf's wall_vendor() says Akamai
@@ -39,6 +43,8 @@ GOTO_TIMEOUT_MS = 45_000
 
 class ShardArm:
     """One ShardX browser for the whole run; a fresh page per read."""
+
+    name = "shardx"
 
     def __init__(self, headless):
         self.headless = headless
@@ -69,11 +75,14 @@ class ShardArm:
         if self.session:
             await asyncio.to_thread(self.session.stop)
 
+    async def new_page(self):
+        context = self.browser.contexts[0] if self.browser.contexts else await self.browser.new_context()
+        return await context.new_page()
+
     async def read(self, case):
         from frankensurf.runtime import _challenge, _status_failure, parse_content
         started = time.monotonic()
-        context = self.browser.contexts[0] if self.browser.contexts else await self.browser.new_context()
-        page = await context.new_page()
+        page = await self.new_page()
         status, failure, result = None, None, {}
         try:
             response = await page.goto(case["url"], wait_until="domcontentloaded", timeout=GOTO_TIMEOUT_MS)
@@ -94,12 +103,32 @@ class ShardArm:
         result["receipt"] = {"status": "observed" if observed else "failed",
                              **({"failure": {"code": failure}} if failure else {})}
         valid, reason = toolbench.check(case, result) if observed else (False, None)
-        return {"arm": "shardx", "set": case["set"], "site": case["site"], "wall": case["wall"],
+        return {"arm": self.name, "set": case["set"], "site": case["site"], "wall": case["wall"],
                 "kind": case["kind"], "url": case["url"], "login": False, "status": result["receipt"]["status"],
-                "valid": valid, "invalid_reason": reason, "failure": failure, "provider": "shardx",
+                "valid": valid, "invalid_reason": reason, "failure": failure, "provider": self.name,
                 "attempts": 1, "latency_ms": round((time.monotonic() - started) * 1000), "cost_usd": 0,
                 "judge_cost_usd": 0, "agent_retries": [], "escalations": [], "hedge_won": None,
                 "rescued": False, "http_status": status}
+
+
+class ClearcoteArm(ShardArm):
+    """One Clearcote browser for the whole run, as the clearcote SDK launches it by default."""
+
+    name = "clearcote"
+
+    async def start(self):
+        from clearcote.async_api import launch
+        self.browser = await launch(headless=self.headless)
+
+    async def stop(self):
+        try:
+            await self.browser.close()  # also stops the Playwright driver the SDK started
+        except Exception:
+            pass
+
+    async def new_page(self):
+        # The SDK's new_page carries the window size that matches the browser's identity.
+        return await self.browser.new_page()
 
 
 async def akamai_cases(out: Path) -> list[dict]:
@@ -135,7 +164,8 @@ async def akamai_cases(out: Path) -> list[dict]:
 SHARDX_ROUTER = {"completeness_ladder": ["jina_reader", "shardx", "scrapling", "camoufox", "patchright"]}
 
 
-async def run(cases, out, workers, gap, headless, frankensurf=False, shardx_router=False, browsers=True):
+async def run(cases, out, workers, gap, headless, frankensurf=False, shardx_router=False, browsers=True,
+              clearcote=False):
     from frankensurf import Runtime
     rng = random.Random(7)
     if shardx_router:
@@ -143,14 +173,18 @@ async def run(cases, out, workers, gap, headless, frankensurf=False, shardx_rout
         toolbench.STITCHED.add("stitched_free_shardx")
     baseline = [*(BASELINE if browsers else []), *(["stitched_free"] if frankensurf or shardx_router else []),
                 *(["stitched_free_shardx"] if shardx_router else [])]
-    arms = [*(["shardx"] if browsers else []), *baseline]
+    arms = [*(["shardx"] if browsers else []), *(["clearcote"] if browsers and clearcote else []), *baseline]
     state = Path(out).parent / "shardbench-state"
     runtimes = {arm: Runtime(state_dir=state / arm) for arm in baseline}
     for web in runtimes.values():
         await web.__aenter__()
     shard = ShardArm(headless)
+    clear = ClearcoteArm(headless)
     if browsers:
         await shard.start()
+        if clearcote:
+            await clear.start()
+    own = {"shardx": shard, "clearcote": clear}
     queue: asyncio.Queue = asyncio.Queue()
     for case in cases:
         queue.put_nowait((case, rng.sample(arms, len(arms))))
@@ -166,8 +200,8 @@ async def run(cases, out, workers, gap, headless, frankensurf=False, shardx_rout
             origin = (urlparse(case["url"]).hostname or "").removeprefix("www.")
             async with locks.setdefault(origin, asyncio.Lock()):
                 for arm in order:
-                    if arm == "shardx":
-                        row = await shard.read(case)
+                    if arm in own:
+                        row = await own[arm].read(case)
                     else:
                         row = await toolbench.read(runtimes[arm], arm, case)
                     rows.append(row)
@@ -181,6 +215,8 @@ async def run(cases, out, workers, gap, headless, frankensurf=False, shardx_rout
     finally:
         if browsers:
             await shard.stop()
+            if clearcote:
+                await clear.stop()
         for web in runtimes.values():
             await web.__aexit__(None, None, None)
     return rows
@@ -197,6 +233,8 @@ def main(argv=None):
     parser.add_argument("--frankensurf", action="store_true", help="also read with FrankenSurf, free tools only")
     parser.add_argument("--shardx-router", action="store_true",
                         help="also read with FrankenSurf's free router plus ShardX as a tool (needs the plugin trusted)")
+    parser.add_argument("--clearcote", action="store_true",
+                        help="also read with Clearcote alone (needs the clearcote package)")
     parser.add_argument("--routers-only", action="store_true",
                         help="only the Frankensurf arms, not each browser alone")
     args = parser.parse_args(argv)
@@ -208,7 +246,7 @@ def main(argv=None):
         step = len(cases) / args.sample
         cases = [cases[int(index * step)] for index in range(args.sample)]
     rows = asyncio.run(run(cases, args.out, args.workers, args.gap, args.headless, args.frankensurf,
-                           args.shardx_router, browsers=not args.routers_only))
+                           args.shardx_router, browsers=not args.routers_only, clearcote=args.clearcote))
     summary = toolbench.summarize(rows)
     print(json.dumps({"rows": str(args.out), "sites": len(cases), "summary": summary}, indent=2))
 
