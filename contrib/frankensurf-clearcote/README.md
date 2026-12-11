@@ -15,7 +15,10 @@ frankensurf read "https://www.example.com/search?q=lamp" --provider clearcote
 ```
 
 Clearcote ships Windows x64 and Linux x64 builds; on macOS the SDK runs its Docker image instead.
-It hasn't been through Frankensurf's benchmarks yet, so there are no figures here. Setup and
+On 150 sites picked blind it read 101, against 93 each for Camoufox and Scrapling; on 18
+Akamai-protected sites it read 6, against 5 and 4, where Frankensurf with free tools read 12. That
+run was by the Clearcote maintainers on a desktop PC, not a data-centre machine
+([rows](https://github.com/yail259/frankensurf/tree/main/benchmarks/2026-12-11-clearcote)). Setup and
 options: [frankensurf.dev/docs/integrations/clearcote](https://frankensurf.dev/docs/integrations/clearcote/).
 
 `FRANKENSURF_CLEARCOTE_HEADLESS=1` runs it without a window (the default on Linux with no display);
