@@ -1,0 +1,102 @@
+---
+title: "Clearcote (optional plugin)"
+description: "Clearcote Labs' open-source anti-fingerprint Chromium, as a plugin you install and trust yourself."
+---
+
+import { Tabs, TabItem, Aside, Steps } from "@astrojs/starlight/components";
+
+[Clearcote](https://github.com/clearcotelabs/clearcote-browser) is Clearcote Labs' anti-fingerprint
+Chromium: the fingerprint changes are made in the browser's own code, and it's driven through
+Playwright. The browser and its SDK are open source (BSD-3-Clause). It isn't part of Frankensurf: it
+comes as a separate plugin, [`contrib/frankensurf-clearcote`](https://github.com/yail259/frankensurf/tree/main/contrib/frankensurf-clearcote),
+that you install and trust yourself.
+
+<Aside type="note" title="It brings its own browser">
+  The `clearcote` SDK downloads a Clearcote build from the project's GitHub releases the first time
+  it starts, and checks its SHA-256. Like any plugin it runs with your permissions, and it can see
+  every page it reads.
+</Aside>
+
+## Set up
+
+<Steps>
+
+1. Install the plugin. It installs the `clearcote` SDK, which brings Playwright to drive the
+   browser (no `playwright install` needed):
+
+   ```bash
+   pip install "frankensurf-clearcote @ git+https://github.com/yail259/frankensurf#subdirectory=contrib/frankensurf-clearcote"
+   ```
+
+2. Trust it. Until you do, Frankensurf loads it but never runs it:
+
+   ```bash
+   frankensurf plugins trust provider clearcote frankensurf-clearcote
+   frankensurf plugins            # clearcote should be under "loaded"
+   ```
+
+3. Read with it. The first read downloads Clearcote's browser and starts it; later reads in the
+   same session reuse it.
+
+</Steps>
+
+To stop using it: `frankensurf plugins untrust provider clearcote`, then `pip uninstall frankensurf-clearcote`.
+
+Clearcote ships Windows x64 and Linux x64 builds. On macOS its SDK runs the Clearcote Docker image
+instead, so Docker has to be running. A minimal Linux machine needs Chromium's system libraries
+([the list](https://github.com/clearcotelabs/clearcote-browser/tree/main/sdk/python#readme)).
+
+## Use it
+
+Once trusted, it joins automatic reads after the bundled tools, and Frankensurf learns from your
+reads which walls it gets past. To try it first on a site, name it:
+
+<Tabs syncKey="lang">
+<TabItem label="Python">
+
+```python
+page = await web.read("https://www.example.com/search?q=lamp", provider="clearcote")
+```
+
+</TabItem>
+<TabItem label="CLI">
+
+```bash
+frankensurf read "https://www.example.com/search?q=lamp" --provider clearcote
+```
+
+</TabItem>
+<TabItem label="MCP">
+
+```json
+{ "tool": "read", "arguments": { "url": "https://www.example.com/search?q=lamp", "provider": "clearcote" } }
+```
+
+</TabItem>
+</Tabs>
+
+Or put it early on the completeness ladder, so it's tried as soon as a cheap read comes back
+incomplete: `completeness_ladder=("jina_reader", "clearcote", "scrapling", ...)`.
+
+It opens a window by default. On Linux with no display it runs headless; set
+`FRANKENSURF_CLEARCOTE_HEADLESS=1` to force that, or `FRANKENSURF_CLEARCOTE_HEADED=1` to always show
+the window.
+
+Each session gets a browser identity Clearcote picks. To keep the same one from session to session,
+set `FRANKENSURF_CLEARCOTE_FINGERPRINT` to any seed you like: the same seed gives the same identity.
+
+## How it did
+
+It hasn't been through Frankensurf's benchmarks yet, so there are no figures here. The live check
+so far is three plain pages read through the plugin, which shows it works, not what it gets past.
+
+## Details
+
+| Property | Value |
+| --- | --- |
+| Provider ID | `clearcote` |
+| Package | `frankensurf-clearcote` (not on PyPI; install from the repository) |
+| Cost | Free |
+| Source | Plugin, SDK and browser open source |
+| Tested | Live smoke in a Linux container (11 Dec 2026, three plain pages); plugin tests with Clearcote faked |
+| Docs | [github.com/clearcotelabs/clearcote-browser](https://github.com/clearcotelabs/clearcote-browser) |
